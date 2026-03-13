@@ -139,6 +139,7 @@ Create_SQLite()
 	mysqldump -u ccdb_user -h hallddb.jlab.org ccdb > dump.mysql.sql
 	$CCDB_HOME/scripts/mysql2sqlite/mysql2sqlite dump.mysql.sql | sqlite3 ccdb.sqlite
 	ls -l
+	rm dump.mysql.sql
 	export CCDB_CONNECTION=sqlite:///$PWD/ccdb.sqlite
         export JANA_CALIB_URL=sqlite:///$PWD/ccdb.sqlite
         echo "JANA_CALIB_URL: " $JANA_CALIB_URL
@@ -152,7 +153,7 @@ Run_Script()
 	Create_SQLite
 
 	# RUN JANA
-	hd_root $INPUTFILE --config=$CONFIG_FILE
+	hd_root $INPUTFILE --loadconfigs $CONFIG_FILE
 
 	# RETURN CODE
 	RETURN_CODE=$?

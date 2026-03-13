@@ -113,7 +113,7 @@ Check_Workflow_Loop()
 
 		# CHECK FOR FAILED JOBS
 		if [ "$RETURN_CODE" -eq "2" ]; then
-			swif2 modify-jobs -workflow $WORKFLOW_NAME -ram add 2gb -problems AUGER-OVER_RLIMIT
+			swif2 modify-jobs -workflow $WORKFLOW_NAME -ram add 2gb -problems SLURM_OUT_OF_MEMORY
 			swif2 modify-jobs -workflow $WORKFLOW_NAME -time add 4h -problems SLURM_TIMEOUT
 			swif2 retry-jobs -workflow $WORKFLOW_NAME -problems SWIF-SYSTEM-ERROR SWIF-USER-NON-ZERO SITE_PREP_FAIL SLURM_FAILED SITE_LAUNCH_FAIL SWIF_INPUT_FAIL SWIF_OUTPUT_FAIL SLURM_NODE_FAIL
 		fi
