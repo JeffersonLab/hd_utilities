@@ -154,6 +154,14 @@ def PSAcceptance(x, par):
     
     return 0.
 
+def add_to_histogram_bin(histogram, bin_index, count, error):
+    total = histogram.GetBinContent(bin_index) + count
+    previous_error = histogram.GetBinError(bin_index)
+    total_error = math.sqrt(previous_error*previous_error + error*error)
+    histogram.SetBinContent(bin_index, total)
+    histogram.SetBinError(bin_index, total_error)
+
+
 def main():
 
     # Defaults
@@ -324,6 +332,14 @@ def main():
     htagmE_fluxErr = TH1D("tagmE_flux", "Microscope tagged flux; Photon Beam Energy (GeV); TAGM Flux (# photons on target)", NBINS, EMIN, EMAX)
     htaghE_fluxErr = TH1D("taghE_flux", "Hodoscope tagged flux; Photon Beam Energy (GeV); TAGM Flux (# photons on target)", NBINS, EMIN, EMAX)
     
+    htagged_lumiErr = htagged_fluxErr.Clone("tagged_lumi")
+    htagged_lumiErr.Reset()
+    htagged_lumiErr.SetTitle(
+        "Tagged luminosity (pb^{-1}); Photon Beam Energy (GeV); Luminosity (pb^{-1})"
+    )
+    density_to_lumi = TARGETLENGTH * Navagadro * units_cm2_b * units_g_mg / 1e12
+    density_shifts = {}
+
     # Loop over runs
     for run in runs:
         print("==%d=="%run.number)
@@ -428,6 +444,10 @@ def main():
                 print("Missing endpoint calibration for run "+run.number)
                 sys.exit(0)
 
+        run_flux = htagged_fluxErr.Clone("tagged_flux_run_%d" % run.number)
+        run_flux.SetDirectory(0)
+        run_flux.Reset()
+
         # fill tagm histogram
         for tagm_flux, tagm_scaled_energy in zip(tagm_tagged_flux, tagm_scaled_energy_table):
             tagm_energy = float(photon_endpoint[0][0])*(float(tagm_scaled_energy[1])+float(tagm_scaled_energy[2]))/2.
@@ -462,8 +482,12 @@ def main():
             new_binerror = math.sqrt(previous_binerror*previous_binerror + current_binerror*current_binerror) 
             htagged_fluxErr.SetBinContent(bin_energy, new_bincontent)
             htagged_fluxErr.SetBinError(bin_energy, new_binerror)
-            htagmE_fluxErr.SetBinContent(bin_energy, new_bincontent)
-            htagmE_fluxErr.SetBinError(bin_energy, new_binerror)
+            add_to_histogram_bin(
+                htagmE_fluxErr, bin_energy, current_bincontent, current_binerror
+            )
+            add_to_histogram_bin(
+                run_flux, bin_energy, current_bincontent, current_binerror
+            )
             htagm_fluxErr.Fill(int(tagm_flux[0]), current_bincontent)
         
         # fill tagh histogram
@@ -508,43 +532,48 @@ def main():
             new_binerror = math.sqrt(previous_binerror*previous_binerror + current_binerror*current_binerror)
             htagged_fluxErr.SetBinContent(bin_energy, new_bincontent)
             htagged_fluxErr.SetBinError(bin_energy, new_binerror)
-            htaghE_fluxErr.SetBinContent(bin_energy, new_bincontent)
-            htaghE_fluxErr.SetBinError(bin_energy, new_binerror)
+            add_to_histogram_bin(
+                htaghE_fluxErr, bin_energy, current_bincontent, current_binerror
+            )
+            add_to_histogram_bin(
+                run_flux, bin_energy, current_bincontent, current_binerror
+            )
             htagh_fluxErr.Fill(int(tagh_flux[0]), current_bincontent)
 
-    # Get density factor from CCDB
-    density = 0.0
-    density_err = 0.0
-    try:
-        density_assignment = ccdb_conn.get_assignment("/TARGET/density", run.number, VARIATION, CALIBTIME)
-        density_table = density_assignment.constant_set.data_table
-        if float(density_table[0][0]) > 0.0: # check that livetimes are non-zero
-            density = float(density_table[0][0])
-            density_err = float(density_table[0][1])
-    except:
-        print("couldn't find density for run %s" % RUN)
-        exit
+        try:
+            density_assignment = ccdb_conn.get_assignment(
+                "/TARGET/density", run.number, VARIATION, CALIBTIME
+            )
+            density, density_err = map(float, density_assignment.constant_set.data_table[0])
+        except Exception as error:
+            raise RuntimeError(
+                "Could not read target density for run %d: %s" % (run.number, error)
+            )
 
-    print("Target length = %0.2f cm" % TARGETLENGTH)
-    print("Target density = %0.2f +/- %0.2f mg/cm^3" % (density, density_err))
+        if not (0.0 < density < float("inf") and 0.0 <= density_err < float("inf")):
+            raise ValueError("Invalid target density for run %d" % run.number)
 
-    # Compute target length to compute luminosity
-    targetScatteringCenters = density * TARGETLENGTH * Navagadro * units_cm2_b * units_g_mg
-    targetScatteringCenters_err = targetScatteringCenters * density_err/density
-    print("Target scattering center = %0.3f +/- %0.3f b^-1" % (targetScatteringCenters,targetScatteringCenters_err))
-    htagged_lumiErr = htagged_fluxErr.Clone("tagged_lumi")
-    htagged_lumiErr.Reset()
-    htagged_lumiErr.SetTitle("Tagged luminosity (pb^{-1}); Photon Beam Energy (GeV); Luminosity (pb^{-1})")
-   
-    for i in range(1,htagged_fluxErr.GetNbinsX()+1):
-        lumi = htagged_fluxErr.GetBinContent(i) * targetScatteringCenters / 1e12
-        if htagged_fluxErr.GetBinContent(i) <= 0.0:
-            continue
-        fluxErr = htagged_fluxErr.GetBinError(i)/htagged_fluxErr.GetBinContent(i)
-        targetErr = targetScatteringCenters_err/targetScatteringCenters
-        lumiErr = lumi * math.sqrt(fluxErr*fluxErr + targetErr*targetErr)
-        htagged_lumiErr.SetBinContent(i,lumi)
-        htagged_lumiErr.SetBinError(i,lumiErr)
+        lumi_per_photon = density * density_to_lumi
+        assignment_id = density_assignment.id
+        if assignment_id not in density_shifts:
+            density_shifts[assignment_id] = [0.0] * (NBINS + 1)
+        shifts = density_shifts[assignment_id]
+        for bin_energy in range(1, NBINS + 1):
+            photons = run_flux.GetBinContent(bin_energy)
+            photon_error = run_flux.GetBinError(bin_energy)
+            add_to_histogram_bin(
+                htagged_lumiErr, bin_energy,
+                photons * lumi_per_photon, photon_error * lumi_per_photon,
+            )
+            shifts[bin_energy] += photons * density_to_lumi * density_err
+
+    for bin_energy in range(1, NBINS + 1):
+        flux_error = htagged_lumiErr.GetBinError(bin_energy)
+        density_variance = 0.0
+        for shifts in density_shifts.values():
+            density_shift = shifts[bin_energy]
+            density_variance += density_shift*density_shift
+        htagged_lumiErr.SetBinError(bin_energy, math.sqrt(flux_error*flux_error + density_variance))
 
     # Initialize output file
     OUTPUT_FILENAME = "flux"
