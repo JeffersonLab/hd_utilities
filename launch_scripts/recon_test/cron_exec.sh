@@ -139,6 +139,20 @@ Send_Email()
 	/home/gluex/simple_email_list/scripts/simple_email_list.pl
 }
 
+########################################################### SAVE LOG FILES ##########################################################
+
+Save_Logs()
+{
+	RUN_PERIOD=$1
+	RUN_NUMBER=$2
+	FILE_NUMBER=$3
+
+	LOG_DIR="/work/halld2/data_monitoring/RunPeriod-${RUN_PERIOD}/recon_tests/${DATE}/log/${RUN_NUMBER}"
+	mkdir -p "$LOG_DIR"
+	cp -p "/farm_out/gluex/recon_tests/RunPeriod-${RUN_PERIOD}/${DATE}/log/${RUN_NUMBER}/*" "$LOG_DIR/"
+	echo "Copying log files for $RUN_NUMBER $FILE_NUMBER"
+}
+
 ######################################################### EXECUTE SCRIPT ########################################################
 
 # SETUP LOCAL WORK AREA
@@ -147,14 +161,21 @@ mkdir -p -m 755 ${WORK_AREA}
 cd ${WORK_AREA}
 
 # SUBMIT JOBS FOR EACH WORKFLOW (RUN# must be 6 digits, and FILE# must be 3 digits!!)
-Submit_Job 2016-02 011529 000
-#Submit_Job 2016-10 022016 000
-Submit_Job 2017-01 030300 000
-Submit_Job 2018-01 041510 000
-Submit_Job 2018-08 051030 000
-Submit_Job 2019-11 071724 000
-Submit_Job 2023-01 120400 000
-Submit_Job 2025-01 132000 000
+WORKFLOWS=(
+	"2016-02 011529 000"
+	#"2016-10 022016 000"
+	"2017-01 030300 000"
+	"2018-01 041510 000"
+	"2018-08 051030 000"
+	"2019-11 071724 000"
+	"2023-01 120400 000"
+	"2025-01 132000 000"
+)
+
+for WORKFLOW in "${WORKFLOWS[@]}"; do
+	read -r RUN_PERIOD RUN_NUMBER FILE_NUMBER <<< "$WORKFLOW"
+	Submit_Job "$RUN_PERIOD" "$RUN_NUMBER" "$FILE_NUMBER"
+done
 
 # CHECK FOR JOB SUCCESS. IF SUCCESS, SEND EMAIL
 Check_Workflow_Loop recon_tests
@@ -162,5 +183,9 @@ RETURN_CODE=$?
 echo "Job success return code = " $RETURN_CODE
 if [ "$RETURN_CODE" -eq "0" ]; then
 	Send_Email
+	for WORKFLOW in "${WORKFLOWS[@]}"; do
+		read -r RUN_PERIOD RUN_NUMBER FILE_NUMBER <<< "$WORKFLOW"
+		Save_Logs "$RUN_PERIOD" "$RUN_NUMBER" "$FILE_NUMBER"
+	done
 fi
 
