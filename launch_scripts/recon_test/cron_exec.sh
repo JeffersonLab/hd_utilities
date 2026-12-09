@@ -115,7 +115,7 @@ Check_Workflow_Loop()
 		if [ "$RETURN_CODE" -eq "2" ]; then
 			swif2 modify-jobs -workflow $WORKFLOW_NAME -ram add 2gb -problems SLURM_OUT_OF_MEMORY
 			swif2 modify-jobs -workflow $WORKFLOW_NAME -time add 4h -problems SLURM_TIMEOUT
-			swif2 retry-jobs -workflow $WORKFLOW_NAME -problems SWIF-SYSTEM-ERROR SWIF-USER-NON-ZERO SITE_PREP_FAIL SLURM_FAILED SITE_LAUNCH_FAIL SWIF_INPUT_FAIL SWIF_OUTPUT_FAIL SLURM_NODE_FAIL
+			swif2 retry-jobs -workflow $WORKFLOW_NAME -problems SWIF_SYSTEM_ERROR SWIF-USER-NON-ZERO SITE_PREP_FAIL SLURM_FAILED SITE_LAUNCH_FAIL SWIF_INPUT_FAIL SWIF_OUTPUT_FAIL SLURM_NODE_FAIL
 		fi
 		sleep $sleep_length  
 	done
@@ -148,12 +148,13 @@ cd ${WORK_AREA}
 
 # SUBMIT JOBS FOR EACH WORKFLOW (RUN# must be 6 digits, and FILE# must be 3 digits!!)
 Submit_Job 2016-02 011529 000
-Submit_Job 2016-10 022016 000
+#Submit_Job 2016-10 022016 000
 Submit_Job 2017-01 030300 000
 Submit_Job 2018-01 041510 000
 Submit_Job 2018-08 051030 000
 Submit_Job 2019-11 071724 000
 Submit_Job 2023-01 120400 000
+Submit_Job 2025-01 132000 000
 
 # CHECK FOR JOB SUCCESS. IF SUCCESS, SEND EMAIL
 Check_Workflow_Loop recon_tests
