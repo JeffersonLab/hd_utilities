@@ -11,6 +11,7 @@
 #include "TIterator.h"
 #include "TSystem.h"
 #include "TObjString.h"
+
 using namespace std;
 
 
@@ -45,8 +46,8 @@ int FSMCExtras(int numThrown, int pids[]);
 int BaryonNumber(int fsCode1, int fsCode2, int mcExtras = 0);
 int Charge(int fsCode1, int fsCode2, int mcExtras = 0);
 bool GetPolarizationAngle(int runNumber, int& polarizationAngle);
-
-
+double GetAccidentalScalingFactor(int locRunNumber, double locBeamEnergy, bool locIsMC);
+map<int, vector<double>> scalingFactorCache; 
 
 // **************************************
 //   MAIN
@@ -88,8 +89,10 @@ int main(int argc, char** argv){
   cout << "                      0: keep all combos and print warnings (default) " << endl;  
   cout << "                      1: keep only one combo in the output tree" << endl;
   cout << "                      2: keep all combos and suppress warnings ]" << endl;
+  cout << "           -bypassTrigger [keep reconstructed events regardless of trigger bits? 0 or 1 (default: 0)]" << endl;
   cout << "           -mcChecks  [check for baryon number violation, etc.," << endl;
   cout << "                       when parsing truth information?  0 or 1] (default: 1)" << endl;
+  cout << "           -useCCDB  [use CCDB to get accidental scaling factor? 0 or 1] (default: 1)" << endl;
   cout << "           -safe  [check array sizes?  0 or 1]          (default: 1)" << endl;
   cout << "           -print [print to screen: " << endl;
   cout << "                   -1 (less); 0 (regular); 1 (more); 2 (even more)]    (default: 0)" << endl;
@@ -134,9 +137,12 @@ int main(int argc, char** argv){
   bool gSafe = true;
   bool gUsePolarization = false;
   bool gAddPID = true;
+  bool gAddDeltaT = true;
   bool gUseDIRC = false;
   bool gFlattenpi0 = false;
   bool gFlatteneta = false;
+  bool useCCDB = true;
+  bool gBypassTrigger = false;
   int gAddUnusedNeutrals = 0;
   int gCombos = 0;
   bool gMCChecks = true;
@@ -148,9 +154,9 @@ int main(int argc, char** argv){
     if ((argi == "-in")||(argi == "-out")||(argi == "-mc")||(argi == "-mctag")
         ||(argi == "-chi2")||(argi == "-RFDeltaT")||(argi == "-shQuality")||(argi == "-massWindows")
         ||(argi == "-numUnusedTracks")||(argi == "-usePolarization")||(argi == "-numUnusedNeutrals")
-        ||(argi == "-mcChecks")||(argi == "-addPID")||(argi == "-dirc")||(argi == "-flattenpi0")||(argi == "-flatteneta")
-        ||(argi=="-addUnusedNeutrals")||(argi == "-combos")
-        ||(argi == "-numNeutralHypos")||(argi == "-safe")||(argi == "-print")){
+        ||(argi == "-mcChecks")||(argi == "-useCCDB")||(argi == "-addPID")||(argi == "-dirc")||(argi == "-flattenpi0")||(argi == "-flatteneta")
+        ||(argi == "-bypassTrigger")||(argi=="-addUnusedNeutrals")||(argi == "-combos")
+        ||(argi == "-numNeutralHypos")||(argi == "-safe")||(argi == "-print")||(argi == "-addDeltaT")){
       flag = argi;
       continue;
     }
@@ -168,13 +174,16 @@ int main(int argc, char** argv){
     if (flag == "-numNeutralHypos"){ gNumNeutralHyposCut = atoi(argi); }
     if (flag == "-usePolarization"){ if (argi == "1") gUsePolarization = true; }
     if (flag == "-addPID"){ if (argi == "0") gAddPID = false; }
+    if (flag == "-addDeltaT"){ if (argi == "0") gAddDeltaT = false; }
     if (flag == "-dirc"){   if( argi == "1") gUseDIRC = true; }
     if (flag == "-flattenpi0"){ if (argi == "1") gFlattenpi0 = true; }
     if (flag == "-flatteneta"){ if (argi == "1") gFlatteneta = true; }
     if (flag == "-addUnusedNeutrals"){ gAddUnusedNeutrals = atoi(argi); }
     if (flag == "-combos"){ gCombos = atoi(argi); }
     if (flag == "-mcChecks"){ if (argi == "0") gMCChecks = false; }
+    if (flag == "-useCCDB"){ if (argi == "0") useCCDB = false; }
     if (flag == "-safe"){ if (argi == "0") gSafe = false; }
+    if (flag == "-bypassTrigger"){ if (argi == "1") gBypassTrigger = true; }
     if (flag == "-print"){ gPrint = atoi(argi); }
   }
   if (gMCTag == "none") gMCTag = "";
@@ -209,13 +218,16 @@ int main(int argc, char** argv){
   cout << "  numUnusedNeutrals cut: " << gNumUnusedNeutralsCut << endl;
   cout << "  numNeutralHypos cut:   " << gNumNeutralHyposCut << endl;
   cout << "  use polarization?      " << gUsePolarization << endl;
+  cout << "  use DeltaT?            " << gAddDeltaT << endl;
   cout << "  use PID?               " << gAddPID << endl;
   cout << "  use DIRC?              " << gUseDIRC << endl;
   cout << "  flatten pi0s?          " << gFlattenpi0 << endl;
   cout << "  flatten etas?          " << gFlatteneta << endl;
   cout << "  add unused neutrals?   " << gAddUnusedNeutrals << endl;
   cout << "  combos option:         " << gCombos << endl;
+  cout << "  bypass trigger?        " << gBypassTrigger << endl;
   cout << "  MC checks?             " << gMCChecks << endl;
+  cout << "  use CCDB?              " << useCCDB << endl;
   cout << "  safe mode?             " << gSafe << endl;
   cout << endl;
   if ((gInFileNames.size() == 0) || (gOutFileName == "")){
@@ -719,6 +731,42 @@ int main(int argc, char** argv){
       if (gUseParticles) gInTree->SetBranchAddress("NumUnusedTracks", &inNumUnusedTracks,&brNumUnusedTracks);
   Bool_t inIsThrownTopology = false;
       if (gUseParticles&&gUseMCParticles) gInTree->SetBranchAddress("IsThrownTopology", &inIsThrownTopology);
+   UInt_t inL1TriggerBits = 0;
+
+   // some analysis version don't have trigger bits/energies defined, so we have to be careful
+  const bool hasL1TriggerBits = gInTree->GetBranch("L1TriggerBits") != nullptr;
+      if (hasL1TriggerBits && gInTree->SetBranchAddress("L1TriggerBits", &inL1TriggerBits) < 0){
+        cerr << "ERROR: could not bind input branch L1TriggerBits" << endl;
+        return 1;
+      }
+  Double_t inL1BCALEnergy = 0.0;
+  const bool hasL1BCALEnergy = gInTree->GetBranch("L1BCALEnergy") != nullptr;
+      if (hasL1BCALEnergy && gInTree->SetBranchAddress("L1BCALEnergy", &inL1BCALEnergy) < 0){
+        cerr << "ERROR: could not bind input branch L1BCALEnergy" << endl;
+        return 1;
+      }
+  Double_t inL1FCALEnergy = 0.0;
+  const bool hasL1FCALEnergy = gInTree->GetBranch("L1FCALEnergy") != nullptr;
+      if (hasL1FCALEnergy && gInTree->SetBranchAddress("L1FCALEnergy", &inL1FCALEnergy) < 0){
+        cerr << "ERROR: could not bind input branch L1FCALEnergy" << endl;
+        return 1;
+      }
+  Double_t inL1FCAL2Energy = 0.0;
+  const bool hasL1FCAL2Energy = gInTree->GetBranch("L1FCAL2Energy") != nullptr;
+      if (hasL1FCAL2Energy && gInTree->SetBranchAddress("L1FCAL2Energy", &inL1FCAL2Energy) < 0){
+        cerr << "ERROR: could not bind input branch L1FCAL2Energy" << endl;
+        return 1;
+      }
+  Double_t inL1ECALEnergy = 0.0;
+  const bool hasL1ECALEnergy = gInTree->GetBranch("L1ECALEnergy") != nullptr;
+      if (hasL1ECALEnergy && gInTree->SetBranchAddress("L1ECALEnergy", &inL1ECALEnergy) < 0){
+        cerr << "ERROR: could not bind input branch L1ECALEnergy" << endl;
+        return 1;
+      }
+  if (gUseParticles && !hasL1TriggerBits && !gBypassTrigger)
+    cerr << "WARNING: L1TriggerBits is absent; reconstructed events will not be trigger-filtered" << endl;
+  if (!hasL1BCALEnergy || !hasL1FCALEnergy || !hasL1ECALEnergy || !hasL1FCAL2Energy)
+    cerr << "WARNING: one or more L1 calorimeter energy branches are absent; corresponding output branches will be omitted" << endl;
 
 
         //   *** Beam Particles (indexed using ComboBeam__BeamIndex) ***
@@ -756,7 +804,7 @@ int main(int argc, char** argv){
       if (gUseParticles && gAddPID) gInTree->SetBranchAddress("ChargedHypo__dEdx_CDC", inChargedHypo__dEdx_CDC);
   Float_t inChargedHypo__dEdx_FDC[MAXTRACKS] = {};
       if (gUseParticles && gAddPID) gInTree->SetBranchAddress("ChargedHypo__dEdx_FDC", inChargedHypo__dEdx_FDC);
-
+  
   Float_t inChargedHypo__Lpi_DIRC[MAXTRACKS] = {};
   Float_t inChargedHypo__Lele_DIRC[MAXTRACKS] = {};
   Float_t inChargedHypo__Lk_DIRC[MAXTRACKS] = {};
@@ -764,8 +812,6 @@ int main(int argc, char** argv){
   Int_t   inChargedHypo__NumPhotons_DIRC[MAXTRACKS] = {};
   Float_t inChargedHypo__x_DIRC[MAXTRACKS] = {};
   Float_t inChargedHypo__y_DIRC[MAXTRACKS] = {};
-
-
 
   if (gUseParticles && gUseDIRC){
     // this one is a test case to see if the DIRC info is included in the tree
@@ -785,6 +831,16 @@ int main(int argc, char** argv){
     }
   }
 
+  Float_t inChargedHypo__Energy_BCAL[MAXTRACKS] = {};
+  Float_t inChargedHypo__Energy_FCAL[MAXTRACKS] = {};
+  Float_t inChargedHypo__dEdx_TOF[MAXTRACKS] = {};
+  Float_t inChargedHypo__dEdx_ST[MAXTRACKS] = {};
+  if (gUseParticles && gAddDeltaT){
+    gInTree->SetBranchAddress("ChargedHypo__Energy_BCAL", inChargedHypo__Energy_BCAL);
+    gInTree->SetBranchAddress("ChargedHypo__Energy_FCAL", inChargedHypo__Energy_FCAL);
+    gInTree->SetBranchAddress("ChargedHypo__dEdx_TOF", inChargedHypo__dEdx_TOF);
+    gInTree->SetBranchAddress("ChargedHypo__dEdx_ST", inChargedHypo__dEdx_ST);
+  }
 
         //   *** Neutral Particle Hypotheses (indexed using <particleName>__NeutralIndex) ***
 
@@ -799,6 +855,12 @@ int main(int argc, char** argv){
   Float_t inNeutralHypo__ShowerQuality[MAXNEUTRALS] = {};
       if (gUseParticles) gInTree->SetBranchAddress("NeutralHypo__ShowerQuality", inNeutralHypo__ShowerQuality);
 
+  Float_t inNeutralHypo__Energy_BCAL[MAXTRACKS] = {};
+  Float_t inNeutralHypo__Energy_FCAL[MAXTRACKS] = {};
+  if (gUseParticles && gAddDeltaT){
+    gInTree->SetBranchAddress("NeutralHypo__Energy_BCAL", inNeutralHypo__Energy_BCAL);
+    gInTree->SetBranchAddress("NeutralHypo__Energy_FCAL", inNeutralHypo__Energy_FCAL);
+  }
 
         // ************************************
         // ***** 4C. COMBO-DEPENDENT DATA *****
@@ -816,8 +878,7 @@ int main(int argc, char** argv){
       if (gUseParticles && gUseKinFit) gInTree->SetBranchAddress("NDF_KinFit", inNDF_KinFit);
   Float_t inEnergy_Unused[MAXCOMBOS] = {};
       if (gUseParticles) gInTree->SetBranchAddress("Energy_UnusedShowers", inEnergy_Unused);
-
-
+ 
         //   *** Combo Beam Particles (indexed by combo) ***
 
   Int_t inBeamIndex[MAXCOMBOS] = {};
@@ -923,6 +984,11 @@ int main(int argc, char** argv){
 
   double outRunNumber;                           gOutTree->Branch("Run",             &outRunNumber);
   double outEventNumber;                         gOutTree->Branch("Event",           &outEventNumber);
+  UInt_t outL1TriggerBits; if (hasL1TriggerBits) gOutTree->Branch("L1TriggerBits", &outL1TriggerBits);
+  double outL1BCALEnergy;  if (hasL1BCALEnergy)  gOutTree->Branch("L1BCALEnergy",  &outL1BCALEnergy);
+  double outL1FCALEnergy;  if (hasL1FCALEnergy)  gOutTree->Branch("L1FCALEnergy",  &outL1FCALEnergy);
+  double outL1ECALEnergy;  if (hasL1ECALEnergy)  gOutTree->Branch("L1ECALEnergy",  &outL1ECALEnergy);
+  double outL1FCAL2Energy; if (hasL1FCAL2Energy) gOutTree->Branch("L1FCAL2Energy", &outL1FCAL2Energy);
   double outChi2;             if (gUseParticles && gUseKinFit)
                                                  gOutTree->Branch("Chi2",            &outChi2);
   double outChi2DOF;          if (gUseParticles && gUseKinFit)
@@ -946,7 +1012,8 @@ int main(int argc, char** argv){
   double outPzPB;             if (gUseParticles && gUseKinFit)
                                                  gOutTree->Branch("PzPB",            &outPzPB);
   double outEnPB;             if (gUseParticles && gUseKinFit)
-                                                 gOutTree->Branch("EnPB",            &outEnPB);
+				                 gOutTree->Branch("EnPB",            &outEnPB);
+  double outAccidentalScale;  if(gUseParticles)  gOutTree->Branch("AccidentalScale", &outAccidentalScale);
   double outVxPB;             if (gUseParticles && gUseKinFitVtx)
                                                  gOutTree->Branch("VxPB",            &outVxPB);
   double outVyPB;             if (gUseParticles && gUseKinFitVtx)
@@ -998,6 +1065,9 @@ int main(int argc, char** argv){
   double outTkDEDXChi2[MAXPARTICLES]={}, outTkDEDXNDF[MAXPARTICLES]={};
   double outTkDEDXCDC[MAXPARTICLES]={}, outTkDEDXFDC[MAXPARTICLES]={};
   double outTkTOFBeta[MAXPARTICLES]={}, outTkTOFChi2[MAXPARTICLES]={};
+  int outTkTimeDetector[MAXPARTICLES]={}, outShDetector[MAXPARTICLES]={};
+  double outTkDeltaT[MAXPARTICLES]={}, outShDeltaT[MAXPARTICLES]={};
+  double outTkRDeltaT[MAXPARTICLES]={}, outShRDeltaT[MAXPARTICLES]={};
   double outShQuality[MAXPARTICLES]={};
   double outLpiDIRC[MAXPARTICLES]={};
   double outLpDIRC[MAXPARTICLES]={};
@@ -1045,6 +1115,20 @@ int main(int argc, char** argv){
           TString vTkDEDXNDF("TkDEDXNDFP");   vTkDEDXNDF  += fsIndex; gOutTree->Branch(vTkDEDXNDF, &outTkDEDXNDF [pIndex]);
           TString vTkDEDXCDC("TkDEDXCDCP");   vTkDEDXCDC  += fsIndex; gOutTree->Branch(vTkDEDXCDC, &outTkDEDXCDC [pIndex]);
           TString vTkDEDXFDC("TkDEDXFDCP");   vTkDEDXFDC  += fsIndex; gOutTree->Branch(vTkDEDXFDC, &outTkDEDXFDC [pIndex]);
+        }
+        if (gAddDeltaT && GlueXParticleClass(name) == "Charged"){
+          TString vTkTimeDetector ("TkTimeDetectorP");  vTkTimeDetector  += fsIndex; gOutTree->Branch(vTkTimeDetector, &outTkTimeDetector[pIndex]);
+          if(gUseKinFit){
+            TString vTkDeltaT("TkDeltaTP"); vTkDeltaT += fsIndex; gOutTree->Branch(vTkDeltaT, &outTkDeltaT[pIndex]);
+          }
+          TString vTkRDeltaT("TkRDeltaTP"); vTkRDeltaT += fsIndex; gOutTree->Branch(vTkRDeltaT, &outTkRDeltaT[pIndex]);
+        }
+        if (gAddDeltaT && GlueXParticleClass(name) == "Neutral"){
+          TString vShDetector ("ShDetectorP");  vShDetector  += fsIndex; gOutTree->Branch(vShDetector, &outShDetector[pIndex]);
+          if(gUseKinFit){
+            TString vShDeltaT("ShDeltaTP"); vShDeltaT += fsIndex; gOutTree->Branch(vShDeltaT, &outShDeltaT[pIndex]);
+          }
+          TString vShRDeltaT("ShRDeltaTP"); vShRDeltaT += fsIndex; gOutTree->Branch(vShRDeltaT, &outShRDeltaT[pIndex]);
         }
         if(gUseDIRC && GlueXParticleClass(name)=="Charged"){
           TString vLpiDIRC("TkLpiDIRCP");        vLpiDIRC    += fsIndex; gOutTree->Branch(vLpiDIRC,   &outLpiDIRC[pIndex]);
@@ -1100,7 +1184,8 @@ int main(int argc, char** argv){
 
   Long64_t gInNEntries = gInTree->GetEntries();
   TString gInFileName("");
-  int currPol; // hold polarization value for the entire run (assuming one run per tree!)
+  int currPol = -999; // hold polarization value for the entire run (assuming one run per tree!)
+  bool triedPolarizationInitialize=false;
   cout << "LOOPING OVER " << gInNEntries << " ENTRIES..." << endl;
   for (Long64_t iEntry = 0; iEntry < gInNEntries; iEntry++){
     if ((iEntry+1) % 10000 == 0) cout << "entry = " << iEntry+1 << "  (" << (100.0*(iEntry+1))/gInNEntries << " percent)" << endl;
@@ -1286,14 +1371,21 @@ int main(int argc, char** argv){
       TLorentzVector *p4, *p4a, *p4b, *x4, *x4a, *x4b;
       outRunNumber       = inRunNumber;
       outEventNumber     = inEventNumber;
+      if (hasL1TriggerBits) outL1TriggerBits = inL1TriggerBits;
+      if (hasL1BCALEnergy) outL1BCALEnergy = inL1BCALEnergy;
+      if (hasL1FCALEnergy) outL1FCALEnergy = inL1FCALEnergy;
+      if (hasL1ECALEnergy) outL1ECALEnergy = inL1ECALEnergy;
+      if (hasL1FCAL2Energy) outL1FCAL2Energy = inL1FCAL2Energy;
       if(gUsePolarization) {
-        if(iEntry==0) {
-          if(GetPolarizationAngle(inRunNumber, currPol)) {
-            outPolarization = currPol;
-          } else {
-            outPolarization = -1;
-          }
+        if(!triedPolarizationInitialize) {
+          GetPolarizationAngle(inRunNumber, currPol);
+          outPolarization = currPol;
+          triedPolarizationInitialize=true;
         } else {
+            if(currPol==-999){
+              std::cerr << "FATAL: unable to find polarization info!!" << endl;
+              exit(0);
+            }
           outPolarization = currPol;
         }
       }
@@ -1328,7 +1420,15 @@ int main(int argc, char** argv){
           outPyPB = p4->Py();
           outPzPB = p4->Pz();
           outEnPB = p4->E();
-        }
+    // accidental scaling factor
+    if(gUseMCInfo || abs(outRFDeltaT)<2 || !useCCDB){
+      // define it to be one for Monte Carlo and for the coherent peak;
+      // also define it to be one if no CCDB access, since we can't get the scaling factor
+      outAccidentalScale = 1.0;
+    } else{
+      outAccidentalScale = GetAccidentalScalingFactor(outRunNumber,outEnPB,gUseMCParticles);
+    }
+	}
         if (gUseKinFitVtx){
               x4 = (TLorentzVector*)inBeam__X4_KinFit->At(ic);
           outVxPB = x4->X();
@@ -1384,6 +1484,9 @@ int main(int argc, char** argv){
               outVx[pIndex] = x4->X();
               outVy[pIndex] = x4->Y();
               outVz[pIndex] = x4->Z();
+              if (gAddDeltaT){
+                outTkDeltaT[pIndex] = x4->T() - (outRFTime + (x4->Z() - inTargetCenterZ)/29.9792458);
+              }
           }
           if (gUseParticles){
             p4 = (TLorentzVector*)inChargedHypo__P4_Measured->At(inChargedIndex[pIndex][ic]);
@@ -1397,6 +1500,13 @@ int main(int argc, char** argv){
               outRVx[pIndex] = x4->X();
               outRVy[pIndex] = x4->Y();
               outRVz[pIndex] = x4->Z();
+            if (gAddDeltaT){
+              outTkRDeltaT[pIndex] = x4->T() - (outRFTime + (x4->Z() - inTargetCenterZ)/29.9792458);
+              if(inChargedHypo__Energy_BCAL[inChargedIndex[pIndex][ic]] > 0) outTkTimeDetector[pIndex] = 4;
+              if(inChargedHypo__dEdx_TOF[inChargedIndex[pIndex][ic]] > 0) outTkTimeDetector[pIndex] = 8;
+              if(inChargedHypo__Energy_FCAL[inChargedIndex[pIndex][ic]] > 0) outTkTimeDetector[pIndex] = 32;
+              if(inChargedHypo__dEdx_ST[inChargedIndex[pIndex][ic]] > 0) outTkTimeDetector[pIndex] = 256;
+            }
             if (gAddPID){
               outTkTOFBeta[pIndex] = inBeta_Timing[pIndex][ic];
               outTkTOFChi2[pIndex] = inChiSq_Timing[pIndex][ic];
@@ -1443,6 +1553,9 @@ int main(int argc, char** argv){
               outVx[pIndex] = x4->X();
               outVy[pIndex] = x4->Y();
               outVz[pIndex] = x4->Z();
+              if (gAddDeltaT){
+                outShDeltaT[pIndex] = x4->T() - (outRFTime + (x4->Z() - inTargetCenterZ)/29.9792458);
+              }
           }
           if (gUseParticles){
             p4 = (TLorentzVector*)inNeutralHypo__P4_Measured->At(inNeutralIndex[pIndex][ic]);
@@ -1454,6 +1567,11 @@ int main(int argc, char** argv){
               outRVx[pIndex] = x4->X();
               outRVy[pIndex] = x4->Y();
               outRVz[pIndex] = x4->Z();
+            if (gAddDeltaT){
+              outShRDeltaT[pIndex] = x4->T() - (outRFTime + (x4->Z() - inTargetCenterZ)/29.9792458);
+              if(inNeutralHypo__Energy_BCAL[inNeutralIndex[pIndex][ic]] > 0) outShDetector[pIndex] = 4;
+              if(inNeutralHypo__Energy_FCAL[inNeutralIndex[pIndex][ic]] > 0) outShDetector[pIndex] = 32;
+            }
             outShQuality[pIndex] = inNeutralHypo__ShowerQuality[(inNeutralIndex[pIndex][ic])];
             if (outShQuality[pIndex] < gShQualityCut) cutDueToParticleInfo = true;
             vUsedNeutralIndices.push_back(inNeutralIndex[pIndex][ic]);
@@ -1677,9 +1795,8 @@ int main(int argc, char** argv){
       }
 
 
-        // fill the tree
-
-      gOutTree->Fill();
+        // fill the tree if using thrown, no trigger bits, event passes trigger, or bypassing trigger
+      if (!gUseParticles || !hasL1TriggerBits || inL1TriggerBits != 0 || gBypassTrigger) gOutTree->Fill();
 
     }
 
@@ -2268,13 +2385,17 @@ bool GetPolarizationAngle(int runNumber, int& polarizationAngle)
   ostringstream locCommandStream;
   locCommandStream << "rcnd " << runNumber << " polarization_angle";
   FILE* locInputFile = gSystem->OpenPipe(locCommandStream.str().c_str(), "r");
-  if(locInputFile == NULL)
-    return false;
-
+  if(locInputFile == NULL){
+    std::cerr << "FATAL: Could not run rcnd. Is RCDB set up? " << endl;
+    exit(2);
+  }
   //get the first line
   char buff[1024];
-  if(fgets(buff, sizeof(buff), locInputFile) == NULL)
-    return 0;
+  if(fgets(buff, sizeof(buff), locInputFile) == NULL){
+    std::cerr << "FATAL: rcnd produced no stdout" << endl;
+    exit(2);
+  }
+
   istringstream locStringStream(buff);
 
   //Close the pipe
@@ -2282,8 +2403,10 @@ bool GetPolarizationAngle(int runNumber, int& polarizationAngle)
 
   //extract it
   string locPolarizationAngleString;
-  if(!(locStringStream >> locPolarizationAngleString))
-    return false;
+  if(!(locStringStream >> locPolarizationAngleString)){
+    std::cerr << "FATAL: unable to read PolarizationAngle from istringstream" << endl;
+    exit(2);
+  }
 
   // convert string to integer
   polarizationAngle = atoi(locPolarizationAngleString.c_str());
@@ -2293,3 +2416,122 @@ bool GetPolarizationAngle(int runNumber, int& polarizationAngle)
 
   return true;
 }
+
+
+
+
+// copied from DAnalysisUtilitis.cc to add accidental scale factors while avoiding dependency on gluex_root_analysis 
+double GetAccidentalScalingFactor(int locRunNumber, double locBeamEnergy, bool locIsMC)
+{
+	//CCDB environment must be setup!!
+	double locHodoscopeHiFactor = -1.0;
+	double locHodoscopeHiFactorErr = -1.0;
+	double locHodoscopeLoFactor = -1.0;
+	double locHodoscopeLoFactorErr = -1.0;
+	double locMicroscopeFactor = -1.0;
+	double locMicroscopeFactorErr = -1.0;
+	double locTAGMEnergyBoundHi = -1.0;
+	double locTAGMEnergyBoundLo = -1.0;
+
+	// check to see if we already loaded the data for this run
+	// CCDB access is SLOW, so cache when you can
+	if(scalingFactorCache.count(locRunNumber) > 0) {
+		// 	set the values from the cache
+		vector<double> &locCachedValues = scalingFactorCache[locRunNumber];
+		locHodoscopeHiFactor = locCachedValues[0];
+		locHodoscopeHiFactorErr = locCachedValues[1];
+		locHodoscopeLoFactor = locCachedValues[2];
+		locHodoscopeLoFactorErr = locCachedValues[3];
+		locMicroscopeFactor = locCachedValues[4];
+		locMicroscopeFactorErr = locCachedValues[5];
+		locTAGMEnergyBoundHi = locCachedValues[6];
+		locTAGMEnergyBoundLo = locCachedValues[7];
+	} else {
+
+		// Guess we have to go to the CCDB...
+		//Pipe the current constant into this function
+		ostringstream locCommandStream;
+		if (locIsMC)
+		  locCommandStream << "ccdb dump ANALYSIS/accidental_scaling_factor -v mc -r " << locRunNumber;
+		else
+		  locCommandStream << "ccdb dump ANALYSIS/accidental_scaling_factor -r " << locRunNumber;
+		FILE* locInputFile = gSystem->OpenPipe(locCommandStream.str().c_str(), "r");
+		if(locInputFile == NULL) {
+		        cerr << "Could not load ANALYSIS/accidental_scaling_factor from CCDB !" << endl;
+			gSystem->Exit(1);        // make sure we don't fail silently
+			return -1.0;    // sanity check, this shouldn't be executed!
+		}
+
+		//get the first line
+		char buff[1024]; // I HATE char buffers
+		if(fgets(buff, sizeof(buff), locInputFile) == NULL)
+		{
+			gSystem->ClosePipe(locInputFile);
+			cerr << "Could not parse ANALYSIS/accidental_scaling_factor from CCDB !" << endl;
+			cout << "buff is " << buff << endl;
+			gSystem->Exit(1);        // make sure we don't fail silently
+			return -1.0;    // sanity check, this shouldn't be executed!
+		}
+
+		//get the second line (where the # is)
+		if(fgets(buff, sizeof(buff), locInputFile) == NULL)
+		{
+			gSystem->ClosePipe(locInputFile);
+			cerr << "Could not parse ANALYSIS/accidental_scaling_factor from CCDB !" << endl;
+			cout << "buff is " << buff << endl;
+			gSystem->Exit(1);        // make sure we don't fail silently
+			return -1.0;    // sanity check, this shouldn't be executed!
+		}
+        
+        // catch some CCDB error conditions
+        if(strncmp(buff, "Cannot", 6) == 0) 
+        {
+            // no assignment for this run
+            //vector<double> locCachedValues = { -1., -1., -1., -1., -1., -1., -1., -1. };
+            //scalingFactorCache[locRunNumber] = locCachedValues;   // give up for this run
+			gSystem->ClosePipe(locInputFile);
+			cerr << "No data available for ANALYSIS/accidental_scaling_factor, run " << locRunNumber << " from CCDB !" << endl;
+			gSystem->Exit(1);        // make sure we don't fail silently
+			return -1.0;    // sanity check, this shouldn't be executed!
+        }
+
+		istringstream locStringStream(buff);
+
+		//extract it
+		locStringStream >> locHodoscopeHiFactor >> locHodoscopeHiFactorErr >> locMicroscopeFactor >> locMicroscopeFactorErr
+				>> locHodoscopeLoFactor >> locHodoscopeLoFactorErr 
+						>> locTAGMEnergyBoundHi >> locTAGMEnergyBoundLo;
+
+		//Close the pipe
+		gSystem->ClosePipe(locInputFile);
+
+
+		cout << "for run number " << locRunNumber << endl;
+		cout << "HodoscopeLoFactor is " << locHodoscopeLoFactor << " +/- " << locHodoscopeLoFactorErr << endl;
+		cout << "MicroscopeFactor is  " << locMicroscopeFactor << " +/- " << locMicroscopeFactorErr << endl;
+		cout << "HodoscopeHiFactor is " << locHodoscopeHiFactor << " +/- " << locHodoscopeHiFactorErr << endl;
+
+		cout << "Microscope energies are " << locTAGMEnergyBoundLo << " to " << locTAGMEnergyBoundHi << endl;
+		
+		//save the values to a local cache
+		vector<double> locCachedValues;
+		locCachedValues.push_back(locHodoscopeHiFactor);
+		locCachedValues.push_back(locHodoscopeHiFactorErr);
+		locCachedValues.push_back(locHodoscopeLoFactor);
+		locCachedValues.push_back(locHodoscopeLoFactorErr);
+		locCachedValues.push_back(locMicroscopeFactor);
+		locCachedValues.push_back(locMicroscopeFactorErr);
+		locCachedValues.push_back(locTAGMEnergyBoundHi);
+		locCachedValues.push_back(locTAGMEnergyBoundLo);
+		
+		scalingFactorCache[locRunNumber] = locCachedValues;
+	}
+
+	if(locBeamEnergy > locTAGMEnergyBoundHi)
+		return locHodoscopeHiFactor;
+	else if(locBeamEnergy > locTAGMEnergyBoundLo)
+		return locMicroscopeFactor;
+	else
+		return locHodoscopeLoFactor;
+}
+
