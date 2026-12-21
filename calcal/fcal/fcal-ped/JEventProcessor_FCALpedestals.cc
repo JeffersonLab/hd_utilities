@@ -23,26 +23,24 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <TDirectory.h>
-#include <TH1I.h>
+#include <TH2I.h>
 #include <TH2F.h>
 
-using namespace jana;
 
 // Routine used to create our JEventProcessor
 #include <JANA/JApplication.h>
-#include <JANA/JFactory.h>
+#include <JANA/JFactoryT.h>
 
 //FCAL has only 2800 active channels but and a bunch of inactive blocks. Redundancy in number of channels is to make sure there are enough histograms available to fill all active channels.
 const int nChan = 2800;
 
 // Define Histograms
-//static TH1I* pedestal[nChan];
 static TH2I* pedestal;
 
 extern "C"{
   void InitPlugin(JApplication *app){
     InitJANAPlugin(app);
-    app->AddProcessor(new JEventProcessor_FCALpedestals());
+    app->Add(new JEventProcessor_FCALpedestals());
   }
 } // "C"
 
@@ -52,7 +50,7 @@ extern "C"{
 //------------------
 JEventProcessor_FCALpedestals::JEventProcessor_FCALpedestals()
 {
-
+	SetTypeName("JEventProcessor_FCALpedestals");
 }
 
 //------------------
@@ -64,9 +62,9 @@ JEventProcessor_FCALpedestals::~JEventProcessor_FCALpedestals()
 }
 
 //------------------
-// init
+// Init
 //------------------
-jerror_t JEventProcessor_FCALpedestals::init(void)
+void JEventProcessor_FCALpedestals::Init()
 {
   // This is called once at program startup. If you are creating
   // and filling historgrams in this plugin, you should lock the
@@ -76,78 +74,63 @@ jerror_t JEventProcessor_FCALpedestals::init(void)
   gDirectory->mkdir("FCAL_pedestals")->cd();
   
   
-  //for (int i = 0; i < nChan; ++i) {
-  pedestal = new TH2I("pedestal","Pedestal for Channel",2800,-0.5, 2799.5,500,90,120);
-  //}
+  // The pedestal per sample comes in steps of 0.25 (a sum over 4 samples), so use bins
+  // of that width, centered on the allowed values.
+  pedestal = new TH2I("pedestal","Pedestal for Channel",nChan,-0.5,nChan-0.5,120,89.875,119.875);
 
   main->cd();
-
-  return NOERROR;
 }
 
 //------------------
-// brun
+// BeginRun
 //------------------
-jerror_t JEventProcessor_FCALpedestals::brun(JEventLoop *eventLoop, 
-					     int32_t runnumber)
+void JEventProcessor_FCALpedestals::BeginRun(const std::shared_ptr<const JEvent> &event)
 {
 
   // get the FCAL z position from the global geometry interface
-  DApplication *dapp = 
-    dynamic_cast<DApplication*>(eventLoop->GetJApplication());
-  const DGeometry *geom = dapp->GetDGeometry(runnumber);
+  const DGeometry *geom = GetDGeometry(event);
   if( geom ) {
 
     geom->GetFCALZ( m_FCALfront );
   }
   else{
-      
     cerr << "No geometry accessbile." << endl;
-    return RESOURCE_UNAVAILABLE;
+    throw JException("No FCAL geometry accessible");
   }
-
-  return NOERROR;
 }
 
 //------------------
-// evnt
+// Process
 //------------------
-jerror_t JEventProcessor_FCALpedestals::evnt(JEventLoop *eventLoop, 
-					     uint64_t eventnumber)
+void JEventProcessor_FCALpedestals::Process(const std::shared_ptr<const JEvent> &event)
 {
   // select events with physics events, i.e., not LED and other front panel triggers
   const DTrigger* locTrigger = NULL; 
-  eventLoop->GetSingle(locTrigger); 
+  event->GetSingle(locTrigger); 
   if(locTrigger->Get_L1FrontPanelTriggerBits() != 0) 
-    return NOERROR;
-  
- 
+    return;
+
+  auto lockService = GetLockService(event);
+
 
   // we need an FCAL Geometry object
   //vector< const DFCALGeometry* > geomVec;
-  //eventLoop->Get( geomVec );
+  //event->Get( geomVec );
     
   vector<const DFCALGeometry*> fcalGeomVect;
-  eventLoop->Get( fcalGeomVect );
-  if (fcalGeomVect.size() < 1)
-    return OBJECT_NOT_AVAILABLE;
-  const DFCALGeometry& fcalGeom = *(fcalGeomVect[0]);
-  
+  event->Get( fcalGeomVect );
+  if (fcalGeomVect.size() < 1) throw JException("FCAL geometry object not available");
 
-  if( fcalGeomVect.size() != 1 ){
-    
-    cerr << "No geometry accessbile." << endl;
-    return RESOURCE_UNAVAILABLE;
-  }
-  
+  const DFCALGeometry& fcalGeom = *(fcalGeomVect[0]);
+
   //const DFCALGeometry& fcalGeom = geomVec[0];
 
   vector< const DFCALDigiHit*  > digiHits;
-  eventLoop->Get( digiHits );
+  event->Get( digiHits );
    
 	// FILL HISTOGRAMS
 	// Since we are filling histograms local to this plugin, it will not interfere with other ROOT operations: can use plugin-wide ROOT fill lock
-	japp->RootFillLock(this); //ACQUIRE ROOT FILL LOCK
+	lockService->RootFillLock(this); //ACQUIRE ROOT FILL LOCK
   
   for( vector< const DFCALDigiHit* >::const_iterator dHitItr = digiHits.begin();
        dHitItr != digiHits.end(); ++dHitItr ){
@@ -157,38 +140,33 @@ jerror_t JEventProcessor_FCALpedestals::evnt(JEventLoop *eventLoop,
     m_c = dHit.column ;   
     if( !fcalGeom.isBlockActive( m_r, m_c ) ) continue;
     m_chan = fcalGeom.channel( dHit.row, dHit.column );
-    m_pedestal = dHit.pedestal / dHit.nsamples_pedestal;
+    m_pedestal = (float)dHit.pedestal / (float)dHit.nsamples_pedestal;
 
     if( m_pedestal > 0 ) {
-      //pedestal[m_chan]->Fill(m_pedestal); 
       pedestal->Fill((double) m_chan, m_pedestal); 
     }
   }
 
- 	japp->RootFillUnLock(this); //RELEASE ROOT FILL LOCK
-
-  return NOERROR;
+ 	lockService->RootFillUnLock(this); //RELEASE ROOT FILL LOCK
 }
 
 //------------------
-// erun
+// EndRun
 //------------------
-jerror_t JEventProcessor_FCALpedestals::erun(void)
+void JEventProcessor_FCALpedestals::EndRun()
 {
   // This is called whenever the run number changes, before it is
   // changed to give you a chance to clean up before processing
   // events from the next run number.
-  return NOERROR;
 }
 
 //------------------
-// fini
+// Finish
 //------------------
-jerror_t JEventProcessor_FCALpedestals::fini(void)
+void JEventProcessor_FCALpedestals::Finish()
 {
 
   // Called before program exit after event processing is finished.   
-  return NOERROR;
 }
 
 
