@@ -5,13 +5,13 @@ gluex_MC.py config_file run_number total_events
 # batch=2 : automatically run swif workflow after jobs are submitted
 
 # command for generating bggen simulations
-gluex_MC.py bggen.config 60000 50000000 per_file=25000 cleanmcsmear=0 batch=2
+gluex_MC.py bggen.config 71350-73266 50000000 per_file=25000 cleanmcsmear=0 batch=2
 
 # command for generating gp -> phi p, phi -> K+K- simulations
-gluex_MC.py gen_2k.config 60000 2500000 per_file=25000 cleanmcsmear=0 batch=2
+gluex_MC.py gen_2k.config 71350-73266 2500000 per_file=25000 cleanmcsmear=0 batch=2
 
 # command for generating gp -> rho p, rho -> pi+pi- simulations
-gluex_MC.py gen_2pi_amp.config 60000 25000000 per_file=25000 cleanmcsmear=0 batch=2
+gluex_MC.py gen_2pi.config 71350-73266 25000000 per_file=25000 cleanmcsmear=0 batch=2
 
 # command for generating single particle simulations
 # note: need to modify 
@@ -20,8 +20,8 @@ gluex_MC.py gen_2pi_amp.config 60000 25000000 per_file=25000 cleanmcsmear=0 batc
 ## 	files to change Momentum and Theta of particle gun in hdgeant4
 
 # flat MC generate bigger sample: 100k events
-gluex_MC.py particle_gun.config 60000 100000 per_file=5000 cleanmcsmear=0 batch=2
+gluex_MC.py particle_gun.config 71350 2000000 per_file=5000 cleanmcsmear=0 batch=2
 
 # fixed p, theta only need 10k events
-gluex_MC.py particle_gun.config 60000 10000 per_file=1000 cleanmcsmear=0 batch=2
+gluex_MC.py particle_gun.config 71350 10000 per_file=1000 cleanmcsmear=0 batch=2
 
