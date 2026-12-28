@@ -8,7 +8,7 @@ void copyTreeMC(TString treesDir = "trees") {
     }
 
     // Only process the same specific bar IDs used in copyTree.C
-    int barNumbers[] = {3, 7, 15, 19, 27, 31, 39, 43};
+    int barNumbers[] = {3, 7, 12, 16, 27, 31, 36, 40};
     const int nBars = 8;
 
     // Create bar subdirectories: trees/bar3, trees/bar7, ...

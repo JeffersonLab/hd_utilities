@@ -92,8 +92,9 @@ double mangle(int pid, double m, double nindex) {
   return acos(sqrt(m * m + glx_mass[pid] * glx_mass[pid]) / m / nindex);
 }
 
-void reco_lut_simple(TString infile = "pip_p3_theta4.root", TString inlut = "/work/halld/home/jrsteven/RunPeriod-2019-11/dircsim-2019_11-ver05/lut/lut_all_avr.root",
-                 int ibar = 7, int ibin = -1, double moms = 3.0, int ivar=0, double barend = -292.96, double radiatorL = 489.8, double average_wavelength = 394.0) {
+void reco_lut_simple(TString infile = "pip_p3_theta4.root", TString inlut = "/work/halld/home/jrsteven/analysisGluexII/dircsim-2019_11-ver05/lut_all_avr_10M.root",
+                 int ibar = 7, int ibin = -1, double moms = 3.5, int ivar=0, double barend = -292.96, double radiatorL = 489.8, double average_wavelength = 394.0,
+                 double bar_rotx = 0.0, double bar_roty = 0.0, double bar_rotz = 0.0) {
 
   int indd = -1;
   const int nodes = 5184;
@@ -299,6 +300,7 @@ void reco_lut_simple(TString infile = "pip_p3_theta4.root", TString inlut = "/wo
       // selection
       if (bar != ibar && ibar > -1) continue;
       if (fabs(posInBar.X() - dibin) > 10 && ibin > -1) continue;
+      if (fabs(momentum - moms) > 0.25 && moms > -1) continue;
 
       if (bar > 23) {
         opbox = 1;
@@ -308,6 +310,9 @@ void reco_lut_simple(TString infile = "pip_p3_theta4.root", TString inlut = "/wo
       hWall->Fill(posInBar.X(), posInBar.Y());
 
       cz = momInBar.Unit();
+      momInBar.RotateX(bar_rotx);
+      momInBar.RotateY(bar_roty);
+      momInBar.RotateZ(bar_rotz);
       
       for (int p = 0; p < 5; p++) {
         mAngle[p] = mangle(p, momentum, nindex);
