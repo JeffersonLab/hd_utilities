@@ -9,6 +9,7 @@
 #include "TStyle.h"
 #include "TCanvas.h"
 #include "TPad.h"
+#include "TFrame.h"
 #include "TH1.h"
 #include "TH2.h"
 #include "TGraph.h"
@@ -35,13 +36,18 @@
 #include "TApplication.h"
 #include <TLegend.h>
 #include <TAxis.h>
-#include <TPaletteAxis.h>
+#include "TPaletteAxis.h"
 #include <TRandom.h>
 #include <TCutG.h>
+#include "TEventList.h"
+#include "TCut.h"
+#include "TEntryList.h"
 
 #include <iostream>
 #include <fstream>
 #include <sstream>
+
+using namespace std;
 
 #ifdef glx__sim
 class DrcEvent;
@@ -49,23 +55,81 @@ class DrcHit;
 DrcEvent* glx_event(0);
 #endif
 
+Int_t glx_geometry=0;
+TRandom glx_random;
+
 const Int_t  glx_nrow(6),glx_ncol(18);
 const Int_t  glx_npmt(glx_nrow*glx_ncol);
 const Int_t  glx_npix(64);
-const Int_t  glx_npixtot(glx_npmt*glx_npix);
+const Int_t  glx_maxch(glx_npmt*glx_npix);
+const Int_t  glx_nch(glx_npmt*glx_npix);
+const Int_t  glx_npixtot(glx_npmt*glx_npix*2); // 2 optical box
+TEntryList *glx_elist;
 
 TChain*  glx_ch(0);
-Int_t    glx_entries(0), glx_momentum(0),glx_pdg(0),glx_test1(0),glx_test2(0);
+//TTree*  glx_ch(0);
+Int_t    glx_entries(0), glx_momentum(0),glx_pdg(0),glx_test1(0),glx_test2(0),glx_last_maxz,glx_last_minz;
 Double_t glx_theta(0),glx_phi(0);
 TString  glx_savepath(""), glx_info("");
 TH2F*    glx_hdigi[glx_npmt];
-TPad*    glx_hpads[glx_npmt];
-TPad*    glx_hpglobal;
-TCanvas* glx_cdigi;
 TClonesArray* glx_events;
 int glx_apdg[]={11,13,211,321,2212};
 double glx_mass[] = {0.000511,0.1056584,0.139570,0.49368,0.9382723};
 TString glx_names[] = {"electron","muon","pion","kaon","proton"};
+
+Int_t map_mpc[glx_maxch/64][glx_npix];
+Int_t map_pmt[glx_maxch];
+Int_t map_pix[glx_maxch];
+Int_t map_row[glx_maxch];
+Int_t map_col[glx_maxch];
+Int_t map_ssp_slot[glx_maxch];
+Int_t map_ssp_fiber[glx_maxch];
+Double_t glx_particleArray[3000];
+
+void glx_writeString(TString filename, TString str){
+  ofstream myfile;
+  myfile.open (filename);
+  myfile << str+"\n";
+  myfile.close();
+}
+
+void glx_createMap(){
+  for(Int_t ch=0; ch<glx_maxch; ch++){
+    Int_t pmt = ch/64;
+    Int_t pix = ch%64;	
+    Int_t col = pix/2 - 8*(pix/16);
+    Int_t row = pix%2 + 2*(pix/16);
+    pix = col+8*row;
+    int slot = 4;
+    int br= pmt%18;
+    if(pmt>53) br+=18;
+
+    if((br>8 && br<18) || br>21) slot=5;
+    
+    if(br<4) br=12+br%4;
+    else if(br<8) br=20+br%4;
+    else if(br<12) br=4+br%4;
+    else if(br<16) br=12+br%4;
+    else if(br<18) br=20+br%4;
+    else if(br<22) br=16+(br-2)%4;
+    else if(br<26) br=(br-2)%4;
+    else if(br<30) br=8+(br-2)%4;
+    else if(br<34) br=16+(br-2)%4;
+    else if(br<36) br=22+(br-2)%4;
+      
+    map_mpc[pmt][pix]=ch;
+    map_pmt[ch] = pmt;
+    map_pix[ch] = pix;
+    map_row[ch] = row;
+    map_col[ch] = col;
+    map_ssp_slot[ch] = slot;
+    map_ssp_fiber[ch] = br;
+  } 
+
+  for(Int_t i=0; i<5; i++){
+    glx_particleArray[glx_apdg[i]]=i;
+  }
+}
 
 Int_t glx_getChNum(Int_t npmt, Int_t npix){
   Int_t ch = -1;
@@ -73,37 +137,105 @@ Int_t glx_getChNum(Int_t npmt, Int_t npix){
   return ch;
 }
 
-TString glx_drawDigi(TString digidata="", Int_t layoutId = 0, Double_t maxz = 0, Double_t minz = 0){
-  if(!glx_cdigi) glx_cdigi = new TCanvas("glx_cdigi","glx_cdigi",800,350);
-  glx_cdigi->cd();
-  if(!glx_hpglobal){
-    glx_hpglobal = new TPad("P","T",0.005,0.04,0.95,0.96);
-    glx_hpglobal->SetFillStyle(0);
-    glx_hpglobal->Draw();
-  }
-  glx_hpglobal->cd();
-  
-  Int_t nrow(glx_nrow), ncol(glx_ncol);
- 
-  if(layoutId > 0){
-  }else{
-    float bw = 0.001, bh = 0.005;
-    Int_t padi = 0;
-    if(!glx_hpads[0]){
-      for(int i=0; i<ncol; i++){
-	for(int j=0; j<nrow; j++){
-	  glx_hpads[padi] =  new TPad(Form("P%d",i*10+j),"T", i/(Double_t)ncol+bw, j/(Double_t)nrow+bh, (i+1)/(Double_t)ncol-bw, (1+j)/(Double_t)nrow-bh, 21);
-	  glx_hpads[padi]->SetFillColor(kCyan-8);
-	  glx_hpads[padi]->SetMargin(0.04,0.04,0.04,0.04);
-	  glx_hpads[padi]->Draw(); 
-	  padi++;
-	}
-      }
+TString glx_randstr(Int_t len = 10){
+  TString str = "";
+    static const char alphanum[] =
+          "0123456789"
+          "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+      "abcdefghijklmnopqrstuvwxyz";
+
+    for (int i = 0; i < len; ++i) {
+      str += alphanum[rand() % (sizeof(alphanum) - 1)];
     }
+    return str;
+}
+
+void glx_drawMap(TH2F *map[], double max){
+
+  TH2F *hmap = new TH2F("hmap",";x [cm];y [cm]",200,-105,105,200,-105,105);
+  double tt =200;
+  hmap->Fill(tt,tt,tt);
+  hmap->GetZaxis()->SetRangeUser(0,max);
+  hmap->Draw("colz");
+    
+  double pos[] = {0.382,0.185,0.618,0.815};
+  double w = 0.085;
+  TPad * pbox[4];
+  for(int i=0; i<4; i++){
+    pbox[i] =  new TPad(Form("P%d",i),"T", 0.1,pos[i]-w,0.9,pos[i]+w, 21);
+    pbox[i]->SetFillStyle(0);
+    pbox[i]->SetMargin(0.0,0.0,0.0,0.0);
+    pbox[i]->SetFillColor(0);	  
+    pbox[i]->Draw();
+
+    map[i]->GetXaxis()->SetNdivisions(0);
+    map[i]->GetYaxis()->SetNdivisions(1);
+    map[i]->GetZaxis()->SetNdivisions(0);
+    map[i]->GetXaxis()->SetLabelOffset(0);
+    map[i]->GetYaxis()->SetLabelOffset(0);
+    map[i]->GetZaxis()->SetLabelOffset(0);
+    map[i]->GetXaxis()->SetTickLength(0);
+    map[i]->GetYaxis()->SetTickLength(1);
+    // map[i]->GetXaxis()->SetAxisColor(15);
+    // map[i]->GetYaxis()->SetAxisColor(15);
+  }
+
+  
+  for(int i=0; i<4; i++){
+    pbox[i]->cd();
+    map[i]->GetZaxis()->SetRangeUser(0,max);
+    map[i]->Draw("col");
+    gPad->Update();
+    
+    pbox[i]->GetFrame()->SetLineWidth(0);
+    pbox[i]->GetFrame()->SetLineColor(0);
+    pbox[i]->GetFrame()->SetBorderMode(0);
+    pbox[i]->GetFrame()->SetFillStyle(0);
 
   }
+}
+
+TCanvas *glx_drawDigi(Double_t maxz = 0, Double_t minz = 0){
+
+  glx_last_maxz = maxz;
+  glx_last_minz = minz;
+  TString sid = glx_randstr(3);
+  auto cdigi = new TCanvas("hp="+sid,"hp_"+sid,800,350);
+  
+  TPad* glx_hpads[glx_npmt];  
+  auto glx_hpglobal = new TPad("P","T",0.005,0.1,0.95,0.9);
+  glx_hpglobal->SetFillStyle(0);
+  glx_hpglobal->Draw();
+  glx_hpglobal->cd();
+ 
+  int nrow(glx_nrow), ncol(glx_ncol);
+  float bw = 0.001, bh = 0.005;
+
+  float margin = 0.1;
+  float shift = 0;
+  float shifth = 0, shiftw = 0.01;
+  float tbw = 0.001;
+  float tbh = 0.005;
+
+  int padi = 0;
+  for(int i=0; i<ncol; i++){
+    for(int j=0; j<nrow;j++){
+      glx_hpads[padi] =  new TPad(Form("P%d",padi),"T", i/(Double_t)ncol+bw,  1-((j+1)/(Double_t)nrow-bh), (i+1)/(Double_t)ncol-bw, 1-(j/(Double_t)nrow+bh), 21);
+      glx_hpads[padi]->SetFillColor(kCyan-10);
+
+      // glx_hpads[padi] = new TPad(
+      //   Form("P%d", padi), "T", i / (ncol + 2 * margin) + tbw + shift + shiftw,
+      //   j / (double)nrow + tbh + shifth, (i + 1) / (ncol + 2 * margin) - tbw + shift + shiftw,
+      //   (1 + j) / (double)nrow - tbh + shifth, 21);
+
+      glx_hpads[padi]->SetMargin(0.04,0.04,0.04,0.04);
+      // if((j+1)%6 != 0)
+      glx_hpads[padi]->Draw();
+      padi++;	   
+    }
+  }
     
-  Int_t tmax;
+  Double_t tmax;
   Double_t max=0;
   if(maxz==0){
     for(Int_t p=0; p<nrow*ncol;p++){
@@ -145,39 +277,46 @@ TString glx_drawDigi(TString digidata="", Int_t layoutId = 0, Double_t maxz = 0,
       } 
     }
   }
-  
-  Int_t nnmax(0);
-  glx_hdigi[nnmax]->GetZaxis()->SetLabelSize(0.06);
 
+  Int_t nnmax(0);  
+  glx_hdigi[nnmax]->GetZaxis()->SetLabelSize(0.06);
+  
+  TString digidata = "m,p,v\n";
   for(Int_t m=0; m<nrow*ncol;m++){
     Int_t nm=(5-m%6)*glx_ncol + m/6;
     glx_hpads[m]->cd();
+    glx_hpads[m]->SetName(Form("p_%d",nm));
     glx_hdigi[nm]->Draw("col");
     if(maxz==-1)  max = glx_hdigi[nm]->GetBinContent(glx_hdigi[nm]->GetMaximumBin());
     if(nnmax<glx_hdigi[nm]->GetEntries()) nnmax=nm;
     glx_hdigi[nm]->SetMaximum(max);
     glx_hdigi[nm]->SetMinimum(minz);
-    for(Int_t i=1; i<=8; i++){
-      for(Int_t j=1; j<=8; j++){
-  	Double_t weight = (double)(glx_hdigi[nm]->GetBinContent(i,j))/(double)max *255;
-  	if(weight > 0) digidata += Form("%d,%d,%d\n", nm, (j-1)*8+i-1, (Int_t)weight);
+
+    nm = m % glx_ncol * 6 + m / glx_ncol;
+    for (Int_t i = 1; i <= 8; i++) {
+      for (Int_t j = 1; j <= 8; j++) {
+        Double_t weight = (double)(glx_hdigi[nm]->GetBinContent(j, i)) / (double)max * 255;
+        if (weight > 0) digidata += Form("%d,%d,%d\n", nm, (i - 1) * 8 + j - 1, (Int_t)weight);
       }
     }
   }
-
-  glx_cdigi->Modified();
-  glx_cdigi->Update();
-
-  glx_cdigi->cd();
+  glx_writeString("digi_pix.csv",digidata);
+  
+  // nnmax++; //!
+  cdigi->cd();
   glx_hdigi[nnmax]->GetZaxis()->SetLabelSize(0.04);
   glx_hdigi[nnmax]->GetZaxis()->SetTickLength(0.01);
-  //(new TPaletteAxis(0.955,0.1,0.97,0.90,((TH1 *)(glx_hdigi[nnmax])->Clone())))->Draw();
+  auto glx_palette = new TPaletteAxis(0.952,0.1,0.962,0.90,(TH1 *)glx_hdigi[nnmax]);
+  glx_palette->Draw();
   
-  glx_cdigi->Modified();
-  glx_cdigi->Update();
-  return digidata;
+  cdigi->Modified();
+  cdigi->Update();
+
+  return cdigi;
 }
+
 void glx_initDigi(Int_t type=0){
+  TGaxis::SetMaxDigits(3);
   if(type == 0){
     for(Int_t m=0; m<glx_npmt;m++){	
       glx_hdigi[m] = new TH2F( Form("pmt%d", m),Form("pmt%d", m),8,0.,8.,8,0.,8.);
@@ -199,60 +338,6 @@ void glx_resetDigi(){
     for(Int_t m=0; m<glx_npmt;m++){	
       glx_hdigi[m]->Reset("M");
     }
-}
-
-void axisHits800x500(TH2 * hist){
-  hist->SetStats(0);
-  hist->SetTitle(Form("%d hits",(Int_t)hist->GetEntries()));
-  hist->GetXaxis()->SetTitle("z, [cm]");
-  hist->GetXaxis()->SetTitleSize(0.05);
-  hist->GetXaxis()->SetTitleOffset(0.8);
-  hist->GetYaxis()->SetTitle("y, [cm]");
-  hist->GetYaxis()->SetTitleSize(0.05);
-  hist->GetYaxis()->SetTitleOffset(0.7);
-}
-
-void axisAngle800x500(TH2 * hist){
-  hist->SetStats(0);
-  hist->SetTitle(Form("%d hits",(Int_t)hist->GetEntries()));
-  hist->GetXaxis()->SetTitle("#theta, [degree]");
-  hist->GetXaxis()->SetTitleSize(0.05);
-  hist->GetXaxis()->SetTitleOffset(0.8);
-  hist->GetYaxis()->SetTitle("photons per track, [#]");
-  hist->GetYaxis()->SetTitleSize(0.05);
-  hist->GetYaxis()->SetTitleOffset(0.7);
-}
-
-void axisAngle800x500(TH1 * hist){
-  hist->SetStats(0);
-  hist->SetTitle(Form("%d hits",(Int_t)hist->GetEntries()));
-  hist->GetXaxis()->SetTitle("#theta, [degree]");
-  hist->GetXaxis()->SetTitleSize(0.05);
-  hist->GetXaxis()->SetTitleOffset(0.8);
-  hist->GetYaxis()->SetTitle("photons per track, [#]");
-  hist->GetYaxis()->SetTitleSize(0.05);
-  hist->GetYaxis()->SetTitleOffset(0.7);
-}
-
-void axisTime800x500(TH2 * hist){
-  hist->GetXaxis()->SetTitle("time, [ns]");
-  hist->GetXaxis()->SetTitleSize(0.05);
-  hist->GetXaxis()->SetTitleOffset(0.8);
-  hist->GetYaxis()->SetTitle("entries, #");
-  hist->GetYaxis()->SetTitleSize(0.05);
-  hist->GetYaxis()->SetTitleOffset(0.7);
-  hist->SetLineColor(1);
-}
-
-void axisTime800x500(TH1 * hist, TString xtitle = "time, [ns]"){
-  TGaxis::SetMaxDigits(3);
-  hist->GetXaxis()->SetTitle(xtitle);
-  hist->GetXaxis()->SetTitleSize(0.05);
-  hist->GetXaxis()->SetTitleOffset(0.8);
-  hist->GetYaxis()->SetTitle("entries, [#]");
-  hist->GetYaxis()->SetTitleSize(0.05);
-  hist->GetYaxis()->SetTitleOffset(0.7);
-  hist->SetLineColor(1);
 }
 
 void glx_setPrettyStyle(){
@@ -366,18 +451,21 @@ void glx_setRootPalette(Int_t pal = 0){
 
 #ifdef glx__sim
 bool glx_init(TString inFile="../build/hits.root", Int_t bdigi=0, TString savepath=""){
-  if(inFile=="") return false;
-  if(savepath!="") glx_savepath=savepath;
-  glx_setRootPalette(1);
-  delete glx_ch;
+  // if(inFile==""){
+  //   std::cout<<"glxtools: no input file "<<std::endl;    
+  //   return false;
+  // }
+  // if(savepath!="") glx_savepath=savepath;
+  // glx_setRootPalette(1);
+  // delete glx_ch;
 
-  glx_ch = new TChain("dirc");
+  // glx_ch = new TChain("dirc");
 
-  glx_ch->Add(inFile);
-  glx_ch->SetBranchAddress("DrcEvent", &glx_event);
-  glx_entries = glx_ch->GetEntries();
-  std::cout<<"Entries in chain:  "<<glx_entries <<std::endl;
-  if(bdigi == 1) glx_initDigi();
+  // glx_ch->Add(inFile);
+  // glx_ch->SetBranchAddress("DrcEvent", &glx_event);
+  // glx_entries = glx_ch->GetEntries();
+  // std::cout<<"Entries in chain:  "<<glx_entries <<std::endl;
+  // if(bdigi == 1) glx_initDigi();
   return true;
 }
 
@@ -398,6 +486,33 @@ bool glx_initc(TString inFile="../build/hits.root", Int_t bdigi=0, TString savep
   return true;
 }
 
+bool glx_initc(TString inFile="../build/hits.root", TCut cut=""){  
+  if(inFile=="") return false;
+  glx_setRootPalette(1);
+  delete glx_ch;
+
+  // TFile *f = TFile::Open(inFile);
+  // glx_ch = f->Get<TTree>("dirc"); 
+
+  glx_ch = new TChain("dirc"); 
+  glx_ch->Add(inFile);
+  glx_events = new TClonesArray("DrcEvent");
+  glx_ch->SetBranchAddress("DrcEvent", &glx_events);
+  //  glx_ch->SetMaxVirtualSize(20e+9);
+  // int res = glx_ch->LoadBaskets(5E+9);
+  // std::cout<<"res "<<res<<std::endl;
+  
+  
+  glx_ch->Draw(">>glx_cutlist",TCut(cut),"entrylist");
+  glx_elist = (TEntryList*)gDirectory->Get("glx_cutlist");
+    
+  glx_entries = glx_ch->GetEntries();
+  std::cout<<"Entries in chain:  "<<glx_entries << " after cut: "<< glx_elist->GetN()<<std::endl;
+  glx_initDigi();
+  
+  return true;
+}
+
 void glx_nextEvent(Int_t ievent, Int_t printstep){
   glx_ch->GetEntry(ievent);
   if(ievent%printstep==0 && ievent!=0) cout<<"Event # "<<ievent<< " # hits "<<glx_event->GetHitSize()<<endl;
@@ -410,7 +525,7 @@ void glx_nextEvent(Int_t ievent, Int_t printstep){
       }
       glx_info += "\n";
     }
-    glx_momentum = glx_event->GetMomentum().Mag() +0.01;    
+    glx_momentum = glx_event->GetMomentum().Mag();    
     glx_pdg =  glx_event->GetPdg();
     glx_test1 = glx_event->GetTest1();
     glx_test2 = glx_event->GetTest2();
@@ -430,19 +545,19 @@ void glx_nextEventc(Int_t ievent,Int_t itrack, Int_t printstep){
     }
     glx_info += "\n";
   }
-  glx_momentum = glx_event->GetMomentum().Mag() +0.01;    
-  glx_pdg =  glx_event->GetPdg();
-  glx_test1 = glx_event->GetTest1();
-  glx_test2 = glx_event->GetTest2();
-  glx_theta=glx_event->GetMomentum().Theta()*180/TMath::Pi();
-  glx_phi=glx_event->GetMomentum().Phi()*180/TMath::Pi();
+  // glx_momentum = glx_event->GetMomentum().Mag();
+  // glx_pdg =  glx_event->GetPdg();
+  // glx_test1 = glx_event->GetTest1();
+  // glx_test2 = glx_event->GetTest2();
+  // glx_theta=glx_event->GetMomentum().Theta()*180/TMath::Pi();
+  // glx_phi=glx_event->GetMomentum().Phi()*180/TMath::Pi();
 }
 
 #endif
 
-TSpectrum *glx_spect = new TSpectrum();
+TSpectrum *glx_spect = new TSpectrum(2);
 TF1 *glx_gaust;
-TVector3 glx_fit(TH1F *h, Double_t range = 3, Double_t threshold=20, Double_t limit=2, Int_t peakSearch=1){
+TVector3 glx_fit(TH1F *h, Double_t range = 3, Double_t threshold=20, Double_t limit=2, Int_t peakSearch=1,TString opt=""){
   Int_t binmax = h->GetMaximumBin();
   Double_t xmax = h->GetXaxis()->GetBinCenter(binmax);
   glx_gaust = new TF1("glx_gaust","[0]*exp(-0.5*((x-[1])/[2])^2)",xmax-range,xmax+range);
@@ -458,9 +573,10 @@ TVector3 glx_fit(TH1F *h, Double_t range = 3, Double_t threshold=20, Double_t li
 
     if(peakSearch == 1){
       glx_gaust->SetParameter(1,xmax);
-      glx_gaust->SetParameter(2,0.2);
-      glx_gaust->SetParLimits(2,0.005,limit);
-      h->Fit("glx_gaust","","MQN",xxmin-range, xxmax+range);
+      glx_gaust->SetParameter(2,0.6*limit);
+      glx_gaust->SetParLimits(2,0.1*limit,limit);
+      h->Fit("glx_gaust",opt,"",xxmin-range, xxmax+range);
+      h->Fit("glx_gaust",opt,"",xxmin-range, xxmax+range);
     }
 
     if(peakSearch == 2){
@@ -498,7 +614,7 @@ TVector3 glx_fit(TH1F *h, Double_t range = 3, Double_t threshold=20, Double_t li
       glx_gaust->SetParameter(5,0.2);
     }
 
-    h->Fit("glx_gaust","","MQN",xxmin-range, xxmax+range);
+    //h->Fit("glx_gaust",opt,"MQN",xxmin-range, xxmax+range);
     mean1 = glx_gaust->GetParameter(1);
     sigma1 = glx_gaust->GetParameter(2);
     if(sigma1>10) sigma1=10;
@@ -571,12 +687,6 @@ void glx_writeInfo(TString filename){
   myfile.close();
 }
 
-void glx_writeString(TString filename, TString str){
-  ofstream myfile;
-  myfile.open (filename);
-  myfile << str+"\n";
-  myfile.close();
-}
 
 TString glx_createDir(){
   TString finalpath = glx_savepath;
@@ -603,8 +713,13 @@ TString glx_createDir(){
   return finalpath;
 }
 
+void glx_addInfo(TString str){
+  glx_info += str+"\n";
+}
+
 void glx_save(TPad *c= NULL,TString path="", TString name="", Int_t what=0, Int_t style=0){
   if(c && path != "") {
+    bool bstate = gROOT->IsBatch();
     gROOT->SetBatch(1);
     Int_t w = 800, h = 400;
     if(style != -1){
@@ -618,8 +733,11 @@ void glx_save(TPad *c= NULL,TString path="", TString name="", Int_t what=0, Int_
       }
 
       TCanvas *cc;
-      if(TString(c->GetName()).Contains("cdigi") || TString(c->GetName()).Contains("hp_")) cc = (TCanvas*) c;
-      else {
+      if(TString(c->GetName()).Contains("cdigi") || TString(c->GetName()).Contains("hp_")){
+	cc = glx_drawDigi(glx_last_maxz,glx_last_minz);
+	cc->SetCanvasSize(w,h);
+	if(name.Contains("=")) name =  name.Tokenize('=')->First()->GetName();
+      }else{
 	cc = new TCanvas(TString(c->GetName())+"exp","cExport",0,0,w,h);
 	cc = (TCanvas*) c->DrawClone();      
 	cc->SetCanvasSize(w,h);
@@ -642,6 +760,27 @@ void glx_save(TPad *c= NULL,TString path="", TString name="", Int_t what=0, Int_
 	    
 	    hh->GetXaxis()->SetTitleOffset(0.85);
 	    hh->GetYaxis()->SetTitleOffset(0.76);
+
+	    if(h>500){
+	      cc->SetBottomMargin(0.10);
+	      hh->GetXaxis()->SetTitleSize(0.04);
+	      hh->GetYaxis()->SetTitleSize(0.04);
+	      hh->GetZaxis()->SetTitleSize(0.04);
+
+	      hh->GetXaxis()->SetLabelSize(0.03);
+	      hh->GetYaxis()->SetLabelSize(0.03);
+	    
+	      hh->GetXaxis()->SetTitleOffset(0.85);
+	      hh->GetYaxis()->SetTitleOffset(1.1);
+	    }
+
+	    if(fabs(cc->GetBottomMargin()-0.12)<0.001){
+	      TPaletteAxis *palette = (TPaletteAxis*)hh->GetListOfFunctions()->FindObject("palette");
+	      if(palette) {
+		palette->SetY1NDC(0.12);
+		cc->Modified();
+	      }
+	    }
 	  }
 	  if(obj->InheritsFrom("TGraph")){
 	    TGraph *gg = (TGraph*)obj;
@@ -664,16 +803,16 @@ void glx_save(TPad *c= NULL,TString path="", TString name="", Int_t what=0, Int_
       cc->Update();
       
       cc->Print(path+"/"+name+".png");
-      if(what==0) cc->Print(path+"/"+name+".pdf");
-      if(what==0) cc->Print(path+"/"+name+".eps");
-      if(what==0) cc->Print(path+"/"+name+".root");
+      if(what>0) cc->Print(path+"/"+name+".C");
+      if(what>1) cc->Print(path+"/"+name+".pdf");
+      if(what>2) cc->Print(path+"/"+name+".eps");
     }else{
       c->Print(path+"/"+name+".png");
-      if(what==0) c->Print(path+"/"+name+".pdf");
-      if(what==0) c->Print(path+"/"+name+".eps");
-      if(what==0) c->Print(path+"/"+name+".root");
+      if(what>0) c->Print(path+"/"+name+".C");
+      if(what>1) c->Print(path+"/"+name+".pdf");
+      if(what>2) c->Print(path+"/"+name+".eps");      
     }
-    gROOT->SetBatch(0);
+    gROOT->SetBatch(bstate);
   }
 }
 
@@ -685,8 +824,44 @@ TString glx_createSubDir(TString dir="dir"){
 TList *glx_canvasList;
 void glx_canvasAdd(TString name="c",Int_t w=800, Int_t h=600){
   if(!glx_canvasList) glx_canvasList = new TList();
-  TCanvas *c = new TCanvas(name,name,0,0,w,h); 
-  glx_canvasList->Add(c);
+
+  bool found = false;
+  TIter next(glx_canvasList);
+  TCanvas *c = 0;
+  while((c = (TCanvas*) next())){
+    if(c->GetName()==name || name=="*") {
+      found = true;
+      c->cd();
+      break;
+    }
+  }
+  if (!found) glx_canvasList->Add(new TCanvas(name, name, 0, 0, w, h));
+}
+
+TCanvas *glx_canvasGet(TString name="c"){
+  TIter next(glx_canvasList);
+  TCanvas *c=0;
+  while((c = (TCanvas*) next())){
+    if(c->GetName()==name || name=="*") break;
+  }
+  return c;
+}
+
+TCanvas *glx_canvasAddOrGet(TString name = "c", Int_t w = 800, Int_t h = 600) {
+  if (!glx_canvasList) glx_canvasList = new TList();
+
+  bool found = false;
+  TIter next(glx_canvasList);
+  TCanvas *c = 0;
+  while((c = (TCanvas*) next())){
+    if(c->GetName()==name || name=="*") {
+      c->cd();
+      return c;
+    }
+  }
+  auto cr = new TCanvas(name, name, 0, 0, w, h);
+  glx_canvasList->Add(cr);
+  return cr;
 }
 
 void glx_canvasAdd(TCanvas *c){
@@ -728,7 +903,8 @@ void glx_waitPrimitive(TString name, TString prim=""){
 // style = 1 - for talk 
 // what = 0 - save in png, pdf, root formats
 // what = 1 - save in png format
-void glx_canvasSave(Int_t what=0, Int_t style=0){
+void glx_canvasSave(TString spath="data/temp", Int_t what=0, Int_t style=0){
+  glx_savepath = spath;
   TIter next(glx_canvasList);
   TCanvas *c=0;
   TString path = glx_createDir();
@@ -753,12 +929,20 @@ void glx_normalize(TH1F* hists[],Int_t size){
   }
 }
 
+void glx_normalize_to(TH1F *hists[], int size, double max) {
+
+  for (int i = 0; i < size; i++) {
+    double tmax = hists[i]->GetBinContent(hists[i]->GetMaximumBin());
+    if (tmax > 0) hists[i]->Scale(max / tmax);
+  }
+}
+
 int glx_findPdgId(int pdg){
   int pdgId=0; // electron by default 
-  if(abs(pdg) == 13) pdgId=1;
-  if(abs(pdg) == 211) pdgId=2;
-  if(abs(pdg) == 321) pdgId=3;
-  if(abs(pdg) == 2212) pdgId=4;
+  if(fabs(pdg) == 13) pdgId=1;
+  if(fabs(pdg) == 211) pdgId=2;
+  if(fabs(pdg) == 321) pdgId=3;
+  if(fabs(pdg) == 2212) pdgId=4;
   return pdgId;
 }
 
@@ -767,4 +951,58 @@ void glx_normalize(TH1F* h1,TH1F* h2){
   max += max*0.1;
   h1->GetYaxis()->SetRangeUser(0,max);
   h2->GetYaxis()->SetRangeUser(0,max);
+}
+
+double glx_readcorrection(TString in, TString key){
+  ifstream ifs;
+  ifs.open(in);
+
+  TString s;
+  double corr=0,c=0;
+
+  while (1) {
+    ifs >> s >> c;
+    if(s==key) return c;
+    if (!ifs.good()) break;    
+  }
+  ifs.close();
+  return corr;
+}
+
+void glx_writecorrection(TString out, TString key, double corr){
+  ofstream ofs;
+  ofs.open(out,std::ios_base::app);
+
+  ofs<<key<<" "<<corr<<"\n";
+  ofs.close();
+}
+
+Double_t glx_integral(TH1F *h,Double_t xmin, Double_t xmax){
+  TAxis *axis = h->GetXaxis();
+  Int_t bmin = axis->FindBin(xmin);
+  Int_t bmax = axis->FindBin(xmax);
+  Double_t integral = h->Integral(bmin,bmax);
+  integral -= h->GetBinContent(bmin)*(xmin-axis->GetBinLowEdge(bmin))/axis->GetBinWidth(bmin);
+  integral -= h->GetBinContent(bmax)*(axis->GetBinUpEdge(bmax)-xmax)/axis->GetBinWidth(bmax);
+  return integral;
+}
+
+double glx_separation(TH1F *h1, TH1F *h2){  
+  // int nbins = h1->GetNbinsX();
+  // double x0 = h1->GetXaxis()->GetBinCenter(0);
+  // double x1 = h1->GetXaxis()->GetBinCenter(nbins);
+
+  // double t1 = glx_integral(h1,x0,x1);
+  // double t2 = glx_integral(h2,x0,x1);
+
+  // int i;
+  // for(i=0; i<nbins; i++){    
+  //   double m1 = t2 - glx_integral(h2,x0,h2->GetXaxis()->GetBinCenter(i));
+  //   double m2 = glx_integral(h1,x0,h1->GetXaxis()->GetBinCenter(i));    
+  //   std::cout<<i<<" m "<<m1/t1 <<" "<<m2/t2<<std::endl;
+  //   if(m1/t1-m2/t2<0) break;
+  // }  
+  
+  // std::cout<<i<<" edge "<<t1<<" "<<t2<<std::endl;
+  return 0;
 }

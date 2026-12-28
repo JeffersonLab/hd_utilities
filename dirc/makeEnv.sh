@@ -1,20 +1,11 @@
-
-# link macros
-ln -s $HD_UTILITIES_HOME/dirc/loadlib.C
-ln -s $HD_UTILITIES_HOME/dirc/glxlut_add.C
-ln -s $HD_UTILITIES_HOME/dirc/glxlut_avr.C
-ln -s $HD_UTILITIES_HOME/dirc/glxlut_convert.C
+setenv JANA_PLUGIN_PATH $HALLD_RECON_HOME/$BMS_OSNAME/plugins/
 
 # get includes and dictionaries (new for ROOT6)
-ln -s $HALLD_RECON_HOME/$BMS_OSNAME/include/lut_dirc/DrcLutNode.h
-ln -s $HALLD_RECON_HOME/src/.${BMS_OSNAME}/plugins/Analysis/lut_dirc/DrcLutNode_Dict_rdict.pcm
+ln -sf $HALLD_RECON_HOME/$BMS_OSNAME/include/dirc_tree/DrcHit.h
+ln -sf $HALLD_RECON_HOME/$BMS_OSNAME/include/dirc_tree/DrcEvent.h
+ln -sf $HALLD_RECON_HOME/src/plugins/Analysis/dirc_tree/DrcHit.cc
+ln -sf $HALLD_RECON_HOME/src/plugins/Analysis/dirc_tree/DrcEvent.cc
+ln -sf $HALLD_RECON_HOME/$BMS_OSNAME/include/lut_dirc/DrcLutNode.h
 
-$HD_UTILITIES_HOME/dirc/loop_lut_dirc.py
-$HD_UTILITIES_HOME/dirc/loop_lut_avr.py
-
-root -b -q loadlib.C glxlut_add.C'("tree/lut_avr_*.root")'
-root -b -q loadlib.C glxlut_convert.C
-
-rm AutoDict_vector_TVector3*
-rm glxlut_add_C*
-rm glxlut_avr_C*
+# compile local libraries for running reconstruction
+root -l -b -q $HD_UTILITIES_HOME/dirc/ml2025/compileLib.C
