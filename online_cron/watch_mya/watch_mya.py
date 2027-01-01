@@ -15,6 +15,9 @@
 # Makes log entries warning about disconnections and frozen PVs.
 # Records the warning times, so that over-frequent warnings can be suppressed.
 #
+# If myStats itself fails (eg the archiver is unreachable), makes one log entry per outage, and only if
+# there was beam shortly before the outage and the failures have continued for a while.
+#
 # This is written for python 2.7
 # To modify for python 3, the subprocess calls will need to be updated
 
@@ -36,6 +39,8 @@ MIN_BEAM_CURRENT = 10      # minimum nA to consider as beam on
 INTEGRATION_TIME_MINS = 5  # integration time for mystats
 DISCONNECT_TOLERANCE_MINS = 10 # complain about PVs disconnected for longer than this
 SUPPRESS_WARNINGS_MINS = 60   # time between repeated identical warnings
+MYSTATS_FAIL_TOLERANCE_MINS = 15 # complain about myStats only if it has been failing for at least this long
+RECENT_BEAM_MINS = 120        # and only if there was beam within this time before the first failure
 
 DATE_FORMAT = "%Y-%m-%d %H:%M:%S"
 
@@ -363,6 +368,63 @@ def warning_needed(err, time_now, logfile, suppression_timedelta) :
 
 #-----------------------------------------------------------------------------------
 
+def read_state(statefile) :
+
+    # times of the last beam seen in MYA and of the first myStats failure of the present outage
+
+    try:
+        with open(statefile,"r") as f:
+            return json.load(f)
+    except (IOError, ValueError):   # no file yet, or unreadable
+        return {}
+
+
+def write_state(statefile, state) :
+
+    # rename is atomic: cron jobs can overlap, as myStats can take > 5 minutes to fail
+
+    tmpfile = statefile + "." + str(os.getpid())
+    with open(tmpfile,"w") as f:
+        json.dump(state, f)
+    os.rename(tmpfile, statefile)
+
+
+def record_mystats_ok(statefile, time_now, beam_on) :
+
+    state = read_state(statefile)
+    state.pop('first_failure', None)
+    state.pop('reported', None)
+    if beam_on :
+        state['last_beam'] = time_now
+    write_state(statefile, state)
+
+
+def mystats_failure_matters(statefile, time_now) :
+
+    # The beam current is not available when myStats fails, so use the last time that beam was seen.
+    # Returns True once per outage.
+
+    state = read_state(statefile)
+    if not 'first_failure' in state :
+        state['first_failure'] = time_now
+
+    first_failure = datetime.strptime(state['first_failure'], DATE_FORMAT)
+    failing_for = datetime.strptime(time_now, DATE_FORMAT) - first_failure
+
+    recent_beam = False
+    if 'last_beam' in state :
+        last_beam = datetime.strptime(state['last_beam'], DATE_FORMAT)
+        recent_beam = first_failure - last_beam <= timedelta(minutes=RECENT_BEAM_MINS)
+
+    matters = recent_beam and failing_for >= timedelta(minutes=MYSTATS_FAIL_TOLERANCE_MINS) and not 'reported' in state
+    if matters :
+        state['reported'] = time_now
+
+    write_state(statefile, state)
+    return matters
+
+#-----------------------------------------------------------------------------------
+
 def make_wave_url(pvs, time_now, mya_deployment):
 
 
@@ -463,6 +525,7 @@ def main() :
     epicsfile = '_epics.txt'             # mystats printout
     radfile = '_radname.txt'       # myget output for radiator name
     warningfile = '_warningtimes.json'
+    statefile = '_mystats_state.json'    # last beam and first myStats failure
     
     time_now = datetime.now().strftime(DATE_FORMAT)
     
@@ -505,8 +568,10 @@ def main() :
     if override_mystats_file == "" :
         ok = run_mystats(epicsfile, time_now, mya_deployment)
         if not ok:
-            if warning_needed('myStats', time_now, warningfile, suppression_timedelta) :    
-                issue_warnings('watch_mya cron: myStats failed', 'myStats command failed, cron script exited.', time_now, epicsfile)
+            if TESTING:
+                exit('myStats failed')
+            if mystats_failure_matters(statefile, time_now) and warning_needed('myStats', time_now, warningfile, suppression_timedelta) :    
+                issue_warnings('watch_mya cron: myStats failed', 'myStats has been failing for at least ' + str(MYSTATS_FAIL_TOLERANCE_MINS) + ' minutes, and there was beam shortly before. The Hall D rates are not being checked.', time_now, epicsfile)
             exit()
     else:
         epicsfile = override_mystats_file
@@ -516,6 +581,9 @@ def main() :
     # the dictlist is a list of dicts, eg {'IBCAD00CRCUR6': {'mean': 0.275, 'sigma': 0.641775}}
     # invalid mean or sigma, eg 'N/A', are set to -1
     # beam current doesn't experience disconnects often. This happened on May 25 2026 at 8:15am
+
+    if not TESTING:
+        record_mystats_ok(statefile, time_now, dictlist['IBCAD00CRCUR6']['mean'] >= MIN_BEAM_CURRENT)
     
     if dictlist['IBCAD00CRCUR6']['mean'] < MIN_BEAM_CURRENT :
         if TESTING:
